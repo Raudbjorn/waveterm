@@ -69,7 +69,7 @@
             "meta": {
                 "view": "term",
                 "controller": "cmd",
-                "cmd": "realm wave bandwidth",
+                "cmd": "command -v realm >/dev/null 2>&1 && exec realm wave bandwidth || echo 'Install the realmwave plugin (https://github.com/realmwatch/realmwave) to see WAN bandwidth.'",
                 "cmd:interactive": true,
                 "cmd:closeonexit": false
             }

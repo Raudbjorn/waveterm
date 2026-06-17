@@ -654,7 +654,7 @@ func StartLocalShellProc(logCtx context.Context, termSize waveobj.TermSize, cmdS
 	  any snap-confined ancestor process (e.g. a CLI tool installed as a snap launching
 	  wavesrv from the user's shell). The old check fired for those cases too and wrote
 	  empty XDG_*_HOME values into spawned shells, causing tools that path-join the
-	  vars (mise, claude, android-sdk) to leak caches into CWD. See issue #3336.
+	  vars (mise, claude, android-sdk) to leak caches into CWD. See wavetermdev/waveterm issue #3336.
 	*/
 	if os.Getenv("SNAP_NAME") == "waveterm" {
 		log.Printf("Detected Snap installation, correcting XDG environment variables")
@@ -664,7 +664,17 @@ func StartLocalShellProc(logCtx context.Context, termSize waveobj.TermSize, cmdS
 			"XDG_DATA_HOME":   filepath.Join(home, ".local", "share"),
 			"XDG_CACHE_HOME":  filepath.Join(home, ".cache"),
 		}
-		// Only the *_HOME vars are corrected here. PAM overrides our spec defaults when it provides a non-empty value; empty PAM values are ignored so we never write "" into the child env. *_DIRS and RUNTIME_DIR are intentionally left to inheritance — tryGetPamEnvVars synthesizes spec-bare defaults for those, which would override the richer snap-rewritten or session values that wavesrv already carries.
+		// Only the *_HOME vars are corrected here. The map is pre-populated
+		// with the spec defaults ($HOME/.config, $HOME/.local/share, $HOME/.cache)
+		// so that the snap launcher — which already sets these to the same paths —
+		// can fall through to a no-op write; this acts as a safety net if the
+		// launcher is missing the var or if the env is otherwise empty. PAM
+		// overrides our spec defaults when it provides a non-empty value; empty
+		// PAM values are ignored so we never write "" into the child env.
+		// *_DIRS and RUNTIME_DIR are intentionally left to inheritance —
+		// tryGetPamEnvVars synthesizes spec-bare defaults for those, which would
+		// override the richer snap-rewritten or session values that wavesrv
+		// already carries.
 		for k, v := range tryGetPamEnvVars() {
 			switch k {
 			case "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME":

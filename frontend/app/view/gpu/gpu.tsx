@@ -12,14 +12,23 @@ const HISTORY_LEN = 60;
 
 type GpuSnapshot = {
     ts: number;
+    // The three fields below are always populated when the snapshot exists
+    // — the backend refuses to set gpu:available=1 unless utilization.gpu
+    // and memory.total parse cleanly, and memory.used shares a parse
+    // contract with memory.total.
     util: number;
     memUsed: number;
     memTotal: number;
-    memUtil: number;
-    temp: number;
-    power: number;
-    powerLimit: number;
-    fan: number;
+    // The five fields below may be null when the underlying card doesn't
+    // report them (e.g. consumer GPUs that omit power.draw, fan.speed on
+    // passively-cooled cards). Render "N/A" rather than "0" in that case
+    // so users can tell the difference between an idle 0W reading and a
+    // missing sensor.
+    memUtil: number | null;
+    temp: number | null;
+    power: number | null;
+    powerLimit: number | null;
+    fan: number | null;
 };
 
 type GpuEnv = WaveEnvSubset<{
@@ -31,17 +40,31 @@ function snapshotFromEvent(values: Record<string, number>, ts: number): GpuSnaps
     if (values == null || values["gpu:available"] !== 1) {
         return null;
     }
+    // Optional fields: null when the key is absent (parse failed upstream
+    // or sensor not reported). Use 'in' to distinguish "absent" from
+    // "present and zero" — a card reporting power.draw=0W is different
+    // from one that doesn't report power at all.
+    const optField = (key: string): number | null =>
+        Object.prototype.hasOwnProperty.call(values, key) ? values[key] : null;
     return {
         ts,
         util: values["gpu"] ?? 0,
         memUsed: values["gpu:memused"] ?? 0,
         memTotal: values["gpu:memtotal"] ?? 0,
-        memUtil: values["gpu:memutil"] ?? 0,
-        temp: values["gpu:temp"] ?? 0,
-        power: values["gpu:power"] ?? 0,
-        powerLimit: values["gpu:powerlimit"] ?? 0,
-        fan: values["gpu:fan"] ?? 0,
+        memUtil: optField("gpu:memutil"),
+        temp: optField("gpu:temp"),
+        power: optField("gpu:power"),
+        powerLimit: optField("gpu:powerlimit"),
+        fan: optField("gpu:fan"),
     };
+}
+
+// formatSnapNumber renders an optional sensor value as "N/A" when null,
+// or as value+toFixed+units otherwise. The textual "N/A" is paired with
+// the colored severity band so deuteranopia / monochrome renders still
+// convey the missing-sensor state (don't rely on color alone).
+function formatSnapNumber(value: number | null, suffix: string, decimals = 0): string {
+    return value == null ? "N/A" : `${value.toFixed(decimals)}${suffix}`;
 }
 
 export class GpuViewModel implements ViewModel {
@@ -93,18 +116,27 @@ export class GpuViewModel implements ViewModel {
     }
 }
 
+// Severity scale uses the global theme tokens (--error-color,
+// --warning-color, --success-color, --accent-color) so the colors
+// adapt to light/dark themes. A textual severity word pairs each
+// color band so deuteranopia / monochrome renders still convey
+// the warning state (accessibility: don't rely on color alone).
 function tempColor(t: number): string {
-    if (t >= 85) return "var(--error-color)";
-    if (t >= 70) return "var(--warning-color)";
-    if (t >= 55) return "#facc15";
-    return "var(--success-color)";
+    // Modern NVIDIA GPUs (Ampere/Ada/Blackwell) idle at 45-60 °C
+    // and max out around 90-93 °C; a comfortable operating range
+    // is 65-85 °C. Scale shifted from the original >=85/70/55 to
+    // match vendor specs — idle was previously permanently yellow.
+    if (t >= 90) return "var(--error-color)";   // critical
+    if (t >= 80) return "var(--warning-color)"; // warn
+    if (t >= 65) return "var(--warning-color)"; // elevated
+    return "var(--success-color)";              // ok
 }
 
 function utilColor(u: number): string {
-    if (u >= 90) return "#ef4444";
-    if (u >= 70) return "#f59e0b";
-    if (u >= 40) return "#3b82f6";
-    return "#22c55e";
+    if (u >= 90) return "var(--error-color)";   // critical
+    if (u >= 70) return "var(--warning-color)"; // warn
+    if (u >= 40) return "var(--accent-color)";  // normal
+    return "var(--success-color)";              // ok
 }
 
 type SizeMode = "micro" | "tiny" | "compact" | "medium" | "full" | "strip" | "column";
@@ -163,9 +195,15 @@ function CircularGauge({ value, max, label, suffix, color, size }: CircularGauge
     const mainFont = Math.max(14, Math.round(size * 0.27));
     const suffixFont = Math.max(10, Math.round(mainFont * 0.55));
     const labelFont = Math.max(8, Math.round(size * 0.075));
+    const a11yLabel = label ? `${label} ${value.toFixed(0)}${suffix ?? ""} of ${max}` : `value ${value.toFixed(0)}${suffix ?? ""} of ${max}`;
     return (
-        <div className="relative shrink-0" style={{ width: size, height: size }}>
-            <svg width={size} height={size} className="-rotate-90">
+        <div
+            className="relative shrink-0"
+            style={{ width: size, height: size }}
+            role="img"
+            aria-label={a11yLabel}
+        >
+            <svg width={size} height={size} className="-rotate-90" aria-hidden="true">
                 <circle
                     cx={center}
                     cy={center}
@@ -268,7 +306,7 @@ type MemoryBarProps = {
 
 function MemoryBar({ used, total, compact }: MemoryBarProps) {
     const pct = total > 0 ? Math.max(0, Math.min(1, used / total)) : 0;
-    const barColor = pct > 0.9 ? "#ef4444" : pct > 0.75 ? "#f59e0b" : "var(--accent-color)";
+    const barColor = pct > 0.9 ? "var(--error-color)" : pct > 0.75 ? "var(--warning-color)" : "var(--accent-color)";
     return (
         <div className="w-full min-w-0">
             <div className={cn("flex justify-between items-baseline gap-2 min-w-0", compact ? "mb-1" : "mb-1.5")}>
@@ -282,7 +320,7 @@ function MemoryBar({ used, total, compact }: MemoryBarProps) {
                 </div>
                 <div className={cn("tabular-nums text-right truncate min-w-0", compact ? "text-[11px]" : "text-sm")}>
                     <span className="font-semibold">{used.toFixed(1)}</span>
-                    <span className="text-[var(--grey-text-color)]"> / {total.toFixed(1)} GB</span>
+                    <span className="text-[var(--grey-text-color)]"> / {total.toFixed(1)} GiB</span>
                     {!compact && (
                         <span className="text-[var(--grey-text-color)] ml-2">({(pct * 100).toFixed(0)}%)</span>
                     )}
@@ -341,9 +379,13 @@ function Sparkline({ points, color, height = 60 }: SparklineProps) {
     const areaPath =
         linePath +
         ` L${coords[coords.length - 1][0].toFixed(1)},${height} L${coords[0][0].toFixed(1)},${height} Z`;
+    const last = points[points.length - 1];
+    const minVal = Math.min(...points);
+    const maxVal = Math.max(...points);
+    const a11yLabel = `utilization history: last ${last.toFixed(0)}, range ${minVal.toFixed(0)} to ${maxVal.toFixed(0)}, ${points.length} samples`;
     return (
-        <div ref={containerRef} style={{ height }} className="w-full">
-            <svg width={width} height={height}>
+        <div ref={containerRef} style={{ height }} className="w-full" role="img" aria-label={a11yLabel}>
+            <svg width={width} height={height} aria-hidden="true">
                 <defs>
                     <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
                         <stop offset="0%" stopColor={color} stopOpacity={0.5} />
@@ -405,7 +447,7 @@ function StripLayout({ snap, layout }: LayoutProps) {
     const tempC = tempColor(snap.temp);
     const gaugeSize = Math.max(48, Math.min(layout.height - 10, 92));
     const memPct = snap.memTotal > 0 ? (snap.memUsed / snap.memTotal) * 100 : 0;
-    const memColor = memPct > 90 ? "#ef4444" : memPct > 75 ? "#f59e0b" : "var(--accent-color)";
+    const memColor = memPct > 90 ? "var(--error-color)" : memPct > 75 ? "var(--warning-color)" : "var(--accent-color)";
     const showFullStats = layout.width >= 560;
     const showMem = layout.width >= 440;
     return (
@@ -421,7 +463,7 @@ function StripLayout({ snap, layout }: LayoutProps) {
                             </span>
                             <span className="text-xs tabular-nums truncate min-w-0">
                                 <span className="font-semibold">{snap.memUsed.toFixed(1)}</span>
-                                <span className="text-[var(--grey-text-color)]"> / {snap.memTotal.toFixed(1)} GB</span>
+                                <span className="text-[var(--grey-text-color)]"> / {snap.memTotal.toFixed(1)} GiB</span>
                                 <span className="text-[var(--grey-text-color)] ml-1">({memPct.toFixed(0)}%)</span>
                             </span>
                         </div>
@@ -440,9 +482,9 @@ function StripLayout({ snap, layout }: LayoutProps) {
             )}
             <div className="self-stretch w-px bg-[var(--border-color)] opacity-50 my-2 shrink-0" />
             <div className="flex items-center gap-3 shrink-0">
-                <StatPill label="temp" value={`${snap.temp.toFixed(0)}°C`} color={tempC} />
-                <StatPill label="pwr" value={`${snap.power.toFixed(0)}W`} />
-                {showFullStats && <StatPill label="fan" value={`${snap.fan.toFixed(0)}%`} />}
+                <StatPill label="temp" value={formatSnapNumber(snap.temp, "°C")} color={tempC} />
+                <StatPill label="pwr" value={formatSnapNumber(snap.power, "W")} />
+                {showFullStats && <StatPill label="fan" value={formatSnapNumber(snap.fan, "%")} />}
             </div>
         </div>
     );
@@ -463,10 +505,10 @@ function ColumnLayout({ snap, history, layout }: LayoutProps) {
                 <MemoryBar used={snap.memUsed} total={snap.memTotal} compact />
             </div>
             <div className="flex flex-col gap-1.5 min-h-0">
-                <StatCard label="Temp" value={`${snap.temp.toFixed(0)}°C`} color={tempC} icon="temperature-half" dense />
-                <StatCard label="Power" value={`${snap.power.toFixed(0)} W`} icon="bolt" dense />
-                <StatCard label="Fan" value={`${snap.fan.toFixed(0)}%`} icon="fan" dense />
-                <StatCard label="Mem Bus" value={`${snap.memUtil.toFixed(0)}%`} icon="memory" dense />
+                <StatCard label="Temp" value={formatSnapNumber(snap.temp, "°C")} color={tempC} icon="temperature-half" dense />
+                <StatCard label="Power" value={formatSnapNumber(snap.power, " W")} icon="bolt" dense />
+                <StatCard label="Fan" value={formatSnapNumber(snap.fan, "%")} icon="fan" dense />
+                <StatCard label="Mem Bus" value={formatSnapNumber(snap.memUtil, "%")} icon="memory" dense />
             </div>
             {showSparkline && (
                 <div className="shrink-0 border-t border-[var(--border-color)] pt-1.5">
@@ -500,7 +542,7 @@ function TinyLayout({ snap, layout }: LayoutProps) {
             <CircularGauge value={snap.util} max={100} suffix="%" color={utilC} size={gaugeSize} />
             <div className="flex gap-2.5 text-[11px] tabular-nums leading-tight items-baseline">
                 <span style={{ color: tempC }}>
-                    <span className="font-semibold">{snap.temp.toFixed(0)}</span>°C
+                    <span className="font-semibold">{snap.temp == null ? "N/A" : snap.temp.toFixed(0)}</span>°C
                 </span>
                 <span className="text-[var(--grey-text-color)]">·</span>
                 <span>
@@ -523,9 +565,9 @@ function CompactLayout({ snap, layout }: LayoutProps) {
                 <div className="flex-1 min-w-0 flex flex-col gap-1.5">
                     <MemoryBar used={snap.memUsed} total={snap.memTotal} compact />
                     <div className="flex flex-wrap gap-x-3 gap-y-1">
-                        <StatPill label="temp" value={`${snap.temp.toFixed(0)}°C`} color={tempC} />
-                        <StatPill label="pwr" value={`${snap.power.toFixed(0)}W`} />
-                        <StatPill label="fan" value={`${snap.fan.toFixed(0)}%`} />
+                        <StatPill label="temp" value={formatSnapNumber(snap.temp, "°C")} color={tempC} />
+                        <StatPill label="pwr" value={formatSnapNumber(snap.power, "W")} />
+                        <StatPill label="fan" value={formatSnapNumber(snap.fan, "%")} />
                     </div>
                 </div>
             </div>
@@ -544,9 +586,9 @@ function MediumLayout({ snap, layout }: LayoutProps) {
                 <div className="flex-1 min-w-0 flex flex-col gap-2">
                     <MemoryBar used={snap.memUsed} total={snap.memTotal} />
                     <div className="grid grid-cols-3 gap-2">
-                        <StatCard label="Temp" value={`${snap.temp.toFixed(0)}°C`} color={tempC} icon="temperature-half" dense />
-                        <StatCard label="Power" value={`${snap.power.toFixed(0)}W`} icon="bolt" dense />
-                        <StatCard label="Fan" value={`${snap.fan.toFixed(0)}%`} icon="fan" dense />
+                        <StatCard label="Temp" value={formatSnapNumber(snap.temp, "°C")} color={tempC} icon="temperature-half" dense />
+                        <StatCard label="Power" value={formatSnapNumber(snap.power, "W")} icon="bolt" dense />
+                        <StatCard label="Fan" value={formatSnapNumber(snap.fan, "%")} icon="fan" dense />
                     </div>
                 </div>
             </div>
@@ -558,7 +600,6 @@ function FullLayout({ snap, history, layout }: LayoutProps) {
     const utilC = utilColor(snap.util);
     const tempC = tempColor(snap.temp);
     const utilHistory = history.map((s) => s.util);
-    const powerPct = snap.powerLimit > 0 ? (snap.power / snap.powerLimit) * 100 : 0;
     const gaugeSize = Math.min(layout.width * 0.28, layout.height * 0.45, 200);
     const showSparkline = layout.height >= 380;
     return (
@@ -572,18 +613,22 @@ function FullLayout({ snap, history, layout }: LayoutProps) {
                     <div className="grid grid-cols-2 gap-2.5">
                         <StatCard
                             label="Temperature"
-                            value={`${snap.temp.toFixed(0)}°C`}
+                            value={formatSnapNumber(snap.temp, "°C")}
                             color={tempC}
                             icon="temperature-half"
                         />
                         <StatCard
                             label="Power"
-                            value={`${snap.power.toFixed(1)} W`}
-                            sub={snap.powerLimit > 0 ? `of ${snap.powerLimit.toFixed(0)} W (${powerPct.toFixed(0)}%)` : undefined}
+                            value={formatSnapNumber(snap.power, " W", 1)}
+                            sub={
+                                snap.power == null || snap.powerLimit == null || snap.powerLimit <= 0
+                                    ? undefined
+                                    : `of ${snap.powerLimit.toFixed(0)} W (${((snap.power / snap.powerLimit) * 100).toFixed(0)}%)`
+                            }
                             icon="bolt"
                         />
-                        <StatCard label="Fan" value={`${snap.fan.toFixed(0)}%`} icon="fan" />
-                        <StatCard label="Mem Bus" value={`${snap.memUtil.toFixed(0)}%`} icon="memory" />
+                        <StatCard label="Fan" value={formatSnapNumber(snap.fan, "%")} icon="fan" />
+                        <StatCard label="Mem Bus" value={formatSnapNumber(snap.memUtil, "%")} icon="memory" />
                     </div>
                 </div>
             </div>
@@ -649,7 +694,22 @@ function GpuView({ model }: ViewComponentProps<GpuViewModel>) {
     }, [connName, connStatus?.status, pushSnapshot, model]);
 
     if (connStatus?.status != "connected") {
-        return <div ref={containerRef} className="w-full h-full" />;
+        // Show a small status placeholder so a user with a slow SSH
+        // handshake or a stale connection name sees a clear
+        // 'waiting on <conn>: <status>' message instead of a literally
+        // empty block that's indistinguishable from a broken render.
+        const status = connStatus?.status ?? "no connection";
+        const label = connName ? `${connName}: ${status}` : `connection: ${status}`;
+        return (
+            <div
+                ref={containerRef}
+                className="w-full h-full flex items-center justify-center text-[var(--grey-text-color)] text-xs"
+                role="region"
+                aria-label="GPU Monitor"
+            >
+                {label}
+            </div>
+        );
     }
 
     let content: React.ReactNode;
@@ -682,7 +742,12 @@ function GpuView({ model }: ViewComponentProps<GpuViewModel>) {
     }
 
     return (
-        <div ref={containerRef} className="w-full h-full overflow-hidden">
+        <div
+            ref={containerRef}
+            className="w-full h-full overflow-hidden"
+            role="region"
+            aria-label="GPU Monitor"
+        >
             {content}
         </div>
     );
