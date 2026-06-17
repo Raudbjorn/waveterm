@@ -318,7 +318,6 @@ const TerminalView = ({ blockId, model }: ViewComponentProps<TermViewModel>) => 
                 keydownHandler: model.handleTerminalKeydown.bind(model),
                 useWebGl: !termSettings?.["term:disablewebgl"],
                 sendDataHandler: model.sendDataToController.bind(model),
-                ctrlClickMovesCursor: ctrlClickMovesCursor ?? false,
                 nodeModel: model.nodeModel,
             }
         );

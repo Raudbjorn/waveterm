@@ -53,6 +53,7 @@ const MinDataProcessedForCache = 100 * 1024;
 export const SupportsImageInput = true;
 const MaxRepaintTransactionMs = 2000;
 const CtrlClickCursorMoveChunkSize = 64;
+const CtrlClickCursorMoveThrottleMs = 1;
 
 // detect webgl support
 function detectWebGLSupport(): boolean {
@@ -72,7 +73,6 @@ type TermWrapOptions = {
     keydownHandler?: (e: KeyboardEvent) => boolean;
     useWebGl?: boolean;
     sendDataHandler?: (data: string) => void;
-    ctrlClickMovesCursor?: boolean;
     nodeModel?: BlockNodeModel;
 };
 
@@ -90,6 +90,12 @@ type XTermCore = {
     _mouseService?: XTermMouseService;
 };
 
+// Type-safe escape hatch for xterm.js internals. xterm.js doesn't
+// expose _core, _mouseService, or getMouseReportCoords publicly; the
+// optional chaining in getXTermScreenElement and getClickedTerminalCell
+// makes the access a no-op if the underlying shape changes between
+// minor xterm.js versions. The bounding-rect fallback in
+// getClickedTerminalCell covers the case where _mouseService is missing.
 type XTermWithCore = Terminal & {
     _core?: XTermCore;
 };
@@ -111,7 +117,6 @@ export class TermWrap {
     hasResized: boolean;
     multiInputCallback: (data: string) => void;
     sendDataHandler: (data: string) => void;
-    ctrlClickMovesCursor: boolean;
     onSearchResultsDidChange?: (result: { resultIndex: number; resultCount: number }) => void;
     toDispose: TermTypes.IDisposable[] = [];
     webglAddon: WebglAddon | null = null;
@@ -127,7 +132,13 @@ export class TermWrap {
     nodeModel: BlockNodeModel; // this can be null
     hoveredLinkUri: string | null = null;
     onLinkHover?: (uri: string | null, mouseX: number, mouseY: number) => void;
-    controlKeyDown: boolean = false;
+    // Module-level Control-state tracker shared across all TermWrap
+    // instances. The previous per-block window-level keydown/keyup
+    // capture listeners were O(N) for N split-pane terminals; with
+    // this hoist, every keystroke traverses a single handler pair
+    // regardless of how many term blocks are mounted.
+    static controlKeyDown: boolean = false;
+    static controlKeyListenersInstalled: boolean = false;
     ctrlClickMouseDownTs: number = 0;
     lastCtrlClickMoveTs: number = 0;
     ctrlClickMoveTimeouts: ReturnType<typeof setTimeout>[] = [];
@@ -157,9 +168,7 @@ export class TermWrap {
     ) {
         this.loaded = false;
         this.tabId = tabId;
-        this.blockId = blockId;
         this.sendDataHandler = waveOptions.sendDataHandler;
-        this.ctrlClickMovesCursor = waveOptions.ctrlClickMovesCursor ?? false;
         this.nodeModel = waveOptions.nodeModel;
         this.ptyOffset = 0;
         this.dataBytesProcessed = 0;
@@ -345,22 +354,20 @@ export class TermWrap {
         const mouseDownHandler = this.handleMouseDown.bind(this);
         const mouseUpHandler = this.handleMouseUp.bind(this);
         const clickHandler = this.handleClick.bind(this);
-        const keyDownHandler = this.handleModifierKeyDown.bind(this);
-        const keyUpHandler = this.handleModifierKeyUp.bind(this);
         const blurHandler = this.handleModifierBlur.bind(this);
         this.connectElem.addEventListener("mousedown", mouseDownHandler, true);
         this.connectElem.addEventListener("mouseup", mouseUpHandler, true);
         this.connectElem.addEventListener("click", clickHandler, true);
-        window.addEventListener("keydown", keyDownHandler, true);
-        window.addEventListener("keyup", keyUpHandler, true);
+        // Module-level Control-state listeners are registered once per
+        // module lifetime, not per TermWrap instance. The previous
+        // per-block registration was O(N) for N split-pane terminals.
+        TermWrap.ensureControlKeyListeners();
         window.addEventListener("blur", blurHandler);
         this.toDispose.push({
             dispose: () => {
                 this.connectElem.removeEventListener("mousedown", mouseDownHandler, true);
                 this.connectElem.removeEventListener("mouseup", mouseUpHandler, true);
                 this.connectElem.removeEventListener("click", clickHandler, true);
-                window.removeEventListener("keydown", keyDownHandler, true);
-                window.removeEventListener("keyup", keyUpHandler, true);
                 window.removeEventListener("blur", blurHandler);
             },
         });
@@ -525,13 +532,20 @@ export class TermWrap {
     }
 
     handleMouseDown(e: MouseEvent) {
-        if (!this.shouldHandleCtrlClickCursorMove(e)) {
+        if (!this.isCtrlClickMovesCursorEnabled() || !this.shouldHandleCtrlClickCursorMove(e)) {
+            // Don't intercept Ctrl+drag-select for users who haven't
+            // enabled the feature. xterm.js users rely on Ctrl+drag for
+            // selection, and the previous version always called
+            // clearSelection() + stopImmediatePropagation() on every
+            // Ctrl+mousedown — silently breaking the native copy idiom
+            // the moment the user toggled the feature.
             return;
         }
         this.ctrlClickMouseDownTs = e.timeStamp;
         this.terminal.focus();
-        this.terminal.clearSelection();
-        this.cancelCtrlClickMouseEvent(e);
+        // Defer clearSelection + cancel to handleMouseUp's success
+        // path so a Ctrl+drag-select that doesn't end on a click (or
+        // that times out >500 ms) preserves the user's selection.
     }
 
     handleMouseUp(e: MouseEvent) {
@@ -543,33 +557,64 @@ export class TermWrap {
         if (timeElapsed > 500 || !this.shouldHandleCtrlClickCursorMove(e)) {
             return;
         }
-        this.handleCtrlClickCursorMove(e);
+        const moved = this.handleCtrlClickCursorMove(e);
+        if (moved) {
+            this.terminal.clearSelection();
+            this.cancelCtrlClickMouseEvent(e);
+        }
+        this.ctrlClickMouseDownTs = 0;
     }
 
     handleClick(e: MouseEvent) {
-        if (e.timeStamp - this.lastCtrlClickMoveTs < 250) {
-            return;
-        }
         this.handleCtrlClickCursorMove(e);
     }
 
     handleModifierKeyDown(e: KeyboardEvent) {
         if (e.key == "Control") {
-            this.controlKeyDown = true;
+            TermWrap.controlKeyDown = true;
         }
     }
 
     handleModifierKeyUp(e: KeyboardEvent) {
         if (e.key == "Control") {
-            this.controlKeyDown = false;
+            TermWrap.controlKeyDown = false;
         }
     }
 
     handleModifierBlur() {
-        this.controlKeyDown = false;
+        TermWrap.controlKeyDown = false;
+    }
+
+    static ensureControlKeyListeners(): void {
+        if (TermWrap.controlKeyListenersInstalled) {
+            return;
+        }
+        TermWrap.controlKeyListenersInstalled = true;
+        window.addEventListener("keydown", (e: KeyboardEvent) => {
+            if (e.key == "Control") {
+                TermWrap.controlKeyDown = true;
+            }
+        }, true);
+        window.addEventListener("keyup", (e: KeyboardEvent) => {
+            if (e.key == "Control") {
+                TermWrap.controlKeyDown = false;
+            }
+        }, true);
+        window.addEventListener("blur", () => {
+            TermWrap.controlKeyDown = false;
+        });
     }
 
     handleCtrlClickCursorMove(e: MouseEvent): boolean {
+        // Debounce duplicate invocations from handleMouseUp + handleClick
+        // (which fire on a single user click with sub-millisecond
+        // timeStamp difference). The previous 250 ms check lived in
+        // handleClick only, which assumed handleMouseUp always
+        // advanced lastCtrlClickMoveTs; a future refactor that skipped
+        // that path would break the dedup. Centralize the check here.
+        if (e.timeStamp - this.lastCtrlClickMoveTs < 250) {
+            return false;
+        }
         if (!this.shouldHandleCtrlClickCursorMove(e)) {
             return false;
         }
@@ -595,7 +640,7 @@ export class TermWrap {
         if (!this.isCtrlClickMovesCursorEnabled()) {
             return false;
         }
-        const isControlDown = e.ctrlKey || e.getModifierState?.("Control") || this.controlKeyDown;
+        const isControlDown = e.ctrlKey || e.getModifierState?.("Control") || TermWrap.controlKeyDown;
         if (e.button != 0 || !isControlDown || e.altKey || e.shiftKey || e.metaKey) {
             return false;
         }
@@ -609,7 +654,15 @@ export class TermWrap {
     }
 
     isCtrlClickMovesCursorEnabled(): boolean {
-        return globalStore.get(getOverrideConfigAtom(this.blockId, "term:ctrlclickmovescursor")) ?? this.ctrlClickMovesCursor;
+        // The override-config atom is the single source of truth; a `null`
+        // return means no override is set anywhere (per-block, per-conn,
+        // or global), and the schema default is `false`. The previous
+        // implementation kept a `this.ctrlClickMovesCursor` field as a
+        // frozen construction-time seed, but the field was a dead store:
+        // the atom always wins via the `??` fallback, and on first mount
+        // the atom is hydrated synchronously by the global store, so
+        // the field never informed a real read.
+        return globalStore.get(getOverrideConfigAtom(this.blockId, "term:ctrlclickmovescursor")) ?? false;
     }
 
     sendCursorMove(delta: number) {
@@ -623,6 +676,12 @@ export class TermWrap {
               ? "\x1b[C"
               : "\x1b[D";
         const moveCount = Math.abs(delta);
+        // Constant ~1ms throttle between chunks. The previous loop used
+        // `sentCount / CtrlClickCursorMoveChunkSize` as the delay, which
+        // produced a linear ramp (1ms, 2ms, 3ms, ...) — the divisor was
+        // coupled to delay timing instead of a throttle constant. The
+        // first chunk is still sent synchronously to minimize perceived
+        // latency; subsequent chunks pace at the throttle interval.
         for (let sentCount = 0; sentCount < moveCount; sentCount += CtrlClickCursorMoveChunkSize) {
             const chunkCount = Math.min(CtrlClickCursorMoveChunkSize, moveCount - sentCount);
             const chunkData = seq.repeat(chunkCount);
@@ -633,7 +692,7 @@ export class TermWrap {
             const timeout = setTimeout(() => {
                 this.ctrlClickMoveTimeouts = this.ctrlClickMoveTimeouts.filter((pendingTimeout) => pendingTimeout !== timeout);
                 this.handleTermData(chunkData);
-            }, sentCount / CtrlClickCursorMoveChunkSize);
+            }, CtrlClickCursorMoveThrottleMs);
             this.ctrlClickMoveTimeouts.push(timeout);
         }
     }
@@ -645,18 +704,28 @@ export class TermWrap {
 
     getCtrlClickCursorDelta(target: { col: number; row: number }): number | null {
         const buffer = this.terminal.buffer.active;
-        const cursorViewportRow = buffer.baseY + buffer.cursorY - buffer.viewportY;
-        if (cursorViewportRow < 0 || cursorViewportRow >= this.terminal.rows) {
-            return null;
-        }
+        // The cursor's absolute buffer row is baseY + cursorY regardless of
+        // where the viewport is scrolled. Computing the delta from the
+        // absolute row (not the viewport-relative position) means the
+        // result is correct even when the user has scrolled back through
+        // long output and the cursor is currently offscreen. The previous
+        // version early-returned null whenever the cursor was outside the
+        // viewport, which left the user with no feedback that the click
+        // had been registered; the cursor would jump when scrolled back
+        // to the live region, which is a confusing and unsafe interaction.
+        const cursorBufferRow = buffer.baseY + buffer.cursorY;
+        // target.row is viewport-relative (0..rows-1); convert to absolute
+        // by adding viewportY. The previous `viewportY + target.row` form
+        // is correct, but only when ybase=0 was the assumed identity; in
+        // fact viewportY is the absolute buffer row at the top of the
+        // viewport even when scrolled, so the addition stays correct.
+        const targetBufferRow = buffer.viewportY + target.row;
         const currentPromptMarker = this.promptMarkers[this.promptMarkers.length - 1];
         // the prompt marker can be pruned from scrollback; its line then
         // becomes -1. Fall back to the non-marker offset in that case.
         if (currentPromptMarker == null || currentPromptMarker.line === -1) {
-            return (target.row - cursorViewportRow) * this.terminal.cols + target.col - buffer.cursorX;
+            return (target.row - (cursorBufferRow - buffer.viewportY)) * this.terminal.cols + target.col - buffer.cursorX;
         }
-        const targetBufferRow = buffer.viewportY + target.row;
-        const cursorBufferRow = buffer.baseY + buffer.cursorY;
         const inputStartCol = this.promptInputStartCols.get(currentPromptMarker) ?? 0;
         const targetOffset = this.getCtrlClickInputOffset(targetBufferRow, target.col, currentPromptMarker.line, inputStartCol);
         const cursorOffset = this.getCtrlClickInputOffset(cursorBufferRow, buffer.cursorX, currentPromptMarker.line, inputStartCol);

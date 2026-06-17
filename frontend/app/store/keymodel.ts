@@ -448,6 +448,20 @@ function checkKeyMap<T>(waveEvent: WaveKeyboardEvent, keyMap: Map<string, T>): [
     return [null, null];
 }
 
+function isFocusedBlockTerminal(): boolean {
+    if (!isTabWindow()) {
+        return false;
+    }
+    const layoutModel = getLayoutModelForStaticTab();
+    const focusedNode = globalStore.get(layoutModel.focusedNode);
+    const blockId = focusedNode?.data?.blockId;
+    if (blockId == null) {
+        return false;
+    }
+    const bcm = getBlockComponentModel(blockId);
+    return bcm?.viewModel?.viewType === "term";
+}
+
 function appHandleKeyDown(waveEvent: WaveKeyboardEvent): boolean {
     if (globalKeybindingsDisabled) {
         return false;
@@ -457,7 +471,16 @@ function appHandleKeyDown(waveEvent: WaveKeyboardEvent): boolean {
         return false;
     }
     lastHandledEvent = nativeEvent;
-    if (shouldSendAltShortcutToTerminal(waveEvent)) {
+    // Only let the Alt-shortcut fall through to the terminal when a
+    // terminal block is focused. Without this scope check, the global
+    // handler steals Alt+number from settings dialogs, the tab bar,
+    // editor blocks, and any other focused widget that has its own
+    // Alt+number hotkey — a power-user regression the moment the
+    // feature is enabled. The isWindows() guard inside
+    // shouldSendAltShortcutsToTerminal keeps this a Windows-only
+    // no-op on macOS/Linux, but the focus check is still the right
+    // defense-in-depth.
+    if (isFocusedBlockTerminal() && shouldSendAltShortcutToTerminal(waveEvent)) {
         return false;
     }
     if (activeChord) {
@@ -723,10 +746,7 @@ function registerGlobalKeys() {
         return true;
     });
     for (let idx = 1; idx <= 9; idx++) {
-        globalKeyMap.set(`Cmd:${idx}`, (_event: WaveKeyboardEvent) => {
-            // the inner shouldSendAltShortcutToTerminal check is dead: a Cmd
-            // event always has control or meta pressed, which short-circuits
-            // shouldSendAltShortcutToTerminal to false. The check is removed.
+        globalKeyMap.set(`Cmd:${idx}`, () => {
             switchTabAbs(idx);
             return true;
         });
