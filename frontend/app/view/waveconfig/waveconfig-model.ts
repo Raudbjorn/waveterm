@@ -327,6 +327,18 @@ export class WaveConfigViewModel implements ViewModel {
         }
     }
 
+    // Reload the currently-selected config file. Used by the setters
+    // after a successful SetConfigCommand; the previous code used
+    // model.getConfigFiles()[0], which assumed "General" is the first
+    // entry — a positional assumption that breaks if makeConfigFiles
+    // is ever reordered.
+    reloadCurrent() {
+        const selectedFile = globalStore.get(this.selectedFileAtom);
+        if (selectedFile != null) {
+            this.loadFile(selectedFile);
+        }
+    }
+
     async saveFile() {
         const selectedFile = globalStore.get(this.selectedFileAtom);
         if (!selectedFile) return;
