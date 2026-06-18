@@ -65,11 +65,15 @@ type SettingsType struct {
 	AppCtrlVPaste                 *bool  `json:"app:ctrlvpaste,omitempty"`
 	AppConfirmQuit                *bool  `json:"app:confirmquit,omitempty"`
 	AppHideAiButton               bool   `json:"app:hideaibutton,omitempty"`
+	AppHideWidgetPanel            bool   `json:"app:hidewidgetpanel,omitempty"`
 	AppDisableCtrlShiftArrows     bool   `json:"app:disablectrlshiftarrows,omitempty"`
 	AppDisableCtrlShiftDisplay    bool   `json:"app:disablectrlshiftdisplay,omitempty"`
 	AppAltNumberToTerminal        bool   `json:"app:altnumbertoterminal,omitempty"`
 	AppFocusFollowsCursor         string `json:"app:focusfollowscursor,omitempty" jsonschema:"enum=off,enum=on,enum=term"`
 	AppTabBar                     string `json:"app:tabbar,omitempty" jsonschema:"enum=top,enum=left"`
+
+	AgentClearReadAfterMs             float64 `json:"agent:clearreadafterms,omitempty"`
+	AgentShellNotificationThresholdMs float64 `json:"agent:shellnotificationthresholdms,omitempty"`
 
 	FeatureWaveAppBuilder bool `json:"feature:waveappbuilder,omitempty"`
 

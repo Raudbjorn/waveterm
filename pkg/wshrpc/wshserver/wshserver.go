@@ -68,6 +68,23 @@ func (*WshServer) WshServerImpl() {}
 
 var WshServerImpl = WshServer{}
 
+const (
+	defaultAgentShellNotificationThresholdMs int64 = 10 * 1000
+
+	agentNotificationLifecycleTerminal     = "terminal"
+	agentNotificationLifecycleIntermediate = "intermediate"
+)
+func getAgentShellNotificationThresholdMs() int64 {
+	thresholdMs := int64(wconfig.GetWatcher().GetFullConfig().Settings.AgentShellNotificationThresholdMs)
+	if thresholdMs < 0 {
+		return 0
+	}
+	if thresholdMs == 0 {
+		return defaultAgentShellNotificationThresholdMs
+	}
+	return thresholdMs
+}
+
 func (ws *WshServer) GetJwtPublicKeyCommand(ctx context.Context) (string, error) {
 	return wavejwt.GetPublicKeyBase64(), nil
 }
@@ -1470,6 +1487,150 @@ func (ws *WshServer) GetTabCommand(ctx context.Context, tabId string) (*waveobj.
 
 func (ws *WshServer) GetAllBadgesCommand(ctx context.Context) ([]baseds.BadgeEvent, error) {
 	return wcore.GetAllBadges(), nil
+}
+
+
+func normalizeAgentNotificationLifecycle(lifecycle string) string {
+	switch strings.ToLower(strings.TrimSpace(lifecycle)) {
+	case "", agentNotificationLifecycleTerminal:
+		return agentNotificationLifecycleTerminal
+	case agentNotificationLifecycleIntermediate:
+		return agentNotificationLifecycleIntermediate
+	default:
+		return agentNotificationLifecycleTerminal
+	}
+}
+
+func isGenericAgentErrorMessage(message string) bool {
+	normalized := strings.ToLower(strings.Join(strings.Fields(message), " "))
+	switch normalized {
+	case "", "error", "task failed", "session error", "command failed", "bash command failed":
+		return true
+	default:
+		return false
+	}
+}
+
+func finalizeAgentNotification(data baseds.AgentNotification, pending baseds.AgentNotification, hasPending bool) baseds.AgentNotification {
+	data.Lifecycle = normalizeAgentNotificationLifecycle(data.Lifecycle)
+	if hasPending && pending.Status == "error" {
+		// Promote completion to error when there's a pending error from an
+		// intermediate hook (e.g. a failed tool use detected by posttooluse).
+		if data.Status == "completion" {
+			data.Status = "error"
+		}
+		if pending.Message != "" && isGenericAgentErrorMessage(data.Message) {
+			data.Message = pending.Message
+		}
+	}
+	return data
+}
+
+func resolveAgentNotification(
+	data baseds.AgentNotification,
+	existing baseds.AgentNotification,
+	hasExisting bool,
+	pending baseds.AgentNotification,
+	hasPending bool,
+	shellNotificationThresholdMs int64,
+) (*baseds.AgentNotification, bool) {
+	data.Lifecycle = normalizeAgentNotificationLifecycle(data.Lifecycle)
+	if data.Lifecycle == agentNotificationLifecycleIntermediate {
+		return &data, true
+	}
+	data = finalizeAgentNotification(data, pending, hasPending)
+	if data.Status == "completion" && hasExisting {
+		if existing.Status == "error" && data.Timestamp-existing.Timestamp <= shellNotificationThresholdMs {
+			return nil, false
+		}
+	}
+	return &data, false
+}
+
+func (ws *WshServer) AgentNotifyCommand(ctx context.Context, data baseds.AgentNotification) error {
+	if data.NotifyId == "" {
+		return fmt.Errorf("notifyid is required")
+	}
+	if data.Timestamp == 0 {
+		data.Timestamp = time.Now().UnixMilli()
+	}
+	// Fill in TabId, WorkspaceId, WindowId from ORef if provided
+	if data.ORef != "" {
+		oref, err := waveobj.ParseORef(data.ORef)
+		if err == nil && oref.OType == waveobj.OType_Block {
+			if block, err2 := wstore.DBGet[*waveobj.Block](ctx, oref.OID); err2 == nil && block != nil {
+				data.Connection = block.Meta.GetString(waveobj.MetaKey_Connection, "")
+			}
+			tabId, err := wstore.DBFindTabForBlockId(ctx, oref.OID)
+			if err == nil {
+				data.TabId = tabId
+				workspaceId, err := wstore.DBFindWorkspaceForTabId(ctx, tabId)
+				if err == nil {
+					data.WorkspaceId = workspaceId
+					if ws, err2 := wstore.DBGet[*waveobj.Workspace](ctx, workspaceId); err2 == nil && ws != nil {
+						data.WorkspaceName = ws.Name
+					}
+					if tab, err2 := wstore.DBGet[*waveobj.Tab](ctx, tabId); err2 == nil && tab != nil {
+						data.TabName = tab.Name
+					}
+					windowId, err := wstore.DBFindWindowForWorkspaceId(ctx, workspaceId)
+					if err == nil {
+						data.WindowId = windowId
+					}
+				}
+			}
+		}
+	}
+	shellNotificationThresholdMs := getAgentShellNotificationThresholdMs()
+	existing, hasExisting := wcore.GetAgentNotification(data.NotifyId)
+	pending, hasPending := wcore.GetPendingAgentNotification(data.NotifyId)
+	resolved, storePending := resolveAgentNotification(data, existing, hasExisting, pending, hasPending, shellNotificationThresholdMs)
+	if storePending {
+		wcore.SetPendingAgentNotification(data)
+	} else {
+		wcore.ClearPendingAgentNotification(data.NotifyId)
+	}
+	if resolved == nil {
+		return nil
+	}
+	event := wps.WaveEvent{
+		Event: wps.Event_AgentNotify,
+		Data: baseds.AgentNotifyEvent{
+			Notification: resolved,
+		},
+	}
+	wps.Broker.Publish(event)
+	return nil
+}
+
+func (ws *WshServer) GetAllAgentNotificationsCommand(ctx context.Context) ([]baseds.AgentNotification, error) {
+	return wcore.GetAllAgentNotifications(), nil
+}
+
+func (ws *WshServer) ClearAgentNotificationCommand(ctx context.Context, notifyId string) error {
+	if notifyId == "" {
+		return fmt.Errorf("notifyid is required")
+	}
+	event := wps.WaveEvent{
+		Event: wps.Event_AgentNotify,
+		Data: baseds.AgentNotifyEvent{
+			Clear:    true,
+			NotifyId: notifyId,
+		},
+	}
+	wps.Broker.Publish(event)
+	return nil
+}
+
+func (ws *WshServer) ClearAllAgentNotificationsCommand(ctx context.Context) error {
+	event := wps.WaveEvent{
+		Event: wps.Event_AgentNotify,
+		Data: baseds.AgentNotifyEvent{
+			ClearAll: true,
+		},
+	}
+	wps.Broker.Publish(event)
+	return nil
 }
 
 func (ws *WshServer) GetSecretsCommand(ctx context.Context, names []string) (map[string]string, error) {

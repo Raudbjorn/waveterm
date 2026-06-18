@@ -21,7 +21,7 @@ import {
 } from "./emain-activity";
 import { createBuilderWindow, getAllBuilderWindows, getBuilderWindowByWebContentsId } from "./emain-builder";
 import { callWithOriginalXdgCurrentDesktopAsync, unamePlatform } from "./emain-platform";
-import { getWaveTabViewByWebContentsId } from "./emain-tabview";
+import { getWaveTabViewByWebContentsId, setWebviewKeys } from "./emain-tabview";
 import { handleCtrlShiftState } from "./emain-util";
 import { getWaveVersion } from "./emain-wavesrv";
 import { createNewWaveWindow, getWaveWindowByWebContentsId } from "./emain-window";
@@ -317,7 +317,6 @@ export function initIpcHandlers() {
                     if (keyutil.checkKeyPressed(waveEvent, keyDesc)) {
                         e.preventDefault();
                         parentWc.send("reinject-key", waveEvent);
-                        console.log("webview reinject-key", keyDesc);
                         return;
                     }
                 }
@@ -330,12 +329,6 @@ export function initIpcHandlers() {
 
     electron.ipcMain.on("register-global-webview-keys", (event, keys: string[]) => {
         webviewKeys = keys ?? [];
-    });
-
-    electron.ipcMain.on("set-keyboard-chord-mode", (event) => {
-        event.returnValue = null;
-        const tabView = getWaveTabViewByWebContentsId(event.sender.id);
-        tabView?.setKeyboardChordMode(true);
     });
 
     electron.ipcMain.handle("set-is-active", () => {

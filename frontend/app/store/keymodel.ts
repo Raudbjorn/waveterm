@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { WaveAIModel } from "@/app/aipanel/waveai-model";
+import { bottomBarRequestAtom } from "@/app/bottombar/bottombar";
 import { FocusManager } from "@/app/store/focusManager";
 import {
     atoms,
@@ -20,14 +21,25 @@ import {
     replaceBlock,
     WOS,
 } from "@/app/store/global";
+import { WorkspaceService } from "@/app/store/services";
 import { getActiveTabModel } from "@/app/store/tab-model";
+import { RpcApi } from "@/app/store/wshclientapi";
+import { TabRpcClient } from "@/app/store/wshrpcutil";
+import { openWorkspaceEditorForCurrentAtom } from "@/app/tab/workspaceswitcher";
 import { WorkspaceLayoutModel } from "@/app/workspace/workspace-layout-model";
-import { deleteLayoutModelForTab, getLayoutModelForStaticTab, NavigateDirection } from "@/layout/index";
+import {
+    deleteLayoutModelForTab,
+    getLayoutModelForStaticTab,
+    LayoutTreeActionType,
+    NavigateDirection,
+} from "@/layout/index";
 import * as keyutil from "@/util/keyutil";
 import { isWindows } from "@/util/platformutil";
-import { CHORD_TIMEOUT } from "@/util/sharedconst";
-import { fireAndForget } from "@/util/util";
+import { fireAndForget, stringToBase64 } from "@/util/util";
 import * as jotai from "jotai";
+import { navigateToNotification } from "@/app/agentnotifypanel/agentnotifypanel";
+import { agentNotificationsAtom, agentReadIdsAtom, markAgentNotificationRead } from "@/app/store/agentnotify";
+import { navigateToPreviousFocus } from "@/app/store/focus-history";
 import { modalsModel } from "./modalmodel";
 import { isBuilderWindow, isTabWindow } from "./windowtype";
 
@@ -70,29 +82,8 @@ const AltShortcutTerminalKeys = new Set(["0", "1", "2", "3", "4", "5", "6", "7",
 
 const simpleControlShiftAtom = jotai.atom(false);
 const globalKeyMap = new Map<string, (waveEvent: WaveKeyboardEvent) => boolean>();
-const globalChordMap = new Map<string, Map<string, KeyHandler>>();
 let globalKeybindingsDisabled = false;
-
-// track current chord state and timeout (for resetting)
-let activeChord: string | null = null;
-let chordTimeout: NodeJS.Timeout = null;
-
-function resetChord() {
-    activeChord = null;
-    if (chordTimeout) {
-        clearTimeout(chordTimeout);
-        chordTimeout = null;
-    }
-}
-
-function setActiveChord(activeChordArg: string) {
-    getApi().setKeyboardChordMode();
-    if (chordTimeout) {
-        clearTimeout(chordTimeout);
-    }
-    activeChord = activeChordArg;
-    chordTimeout = setTimeout(() => resetChord(), CHORD_TIMEOUT);
-}
+let lastUnreadNotificationJumpId: string | null = null;
 
 export function keyboardMouseDownHandler(e: MouseEvent) {
     if (!e.ctrlKey || !e.shiftKey) {
@@ -274,6 +265,22 @@ function switchBlockByBlockNum(index: number) {
     }, 10);
 }
 
+function swapPaneByOffset(offset: number) {
+    const layoutModel = getLayoutModelForStaticTab();
+    const focusedNode = globalStore.get(layoutModel.focusedNode);
+    if (focusedNode == null) return;
+    const leafOrder = globalStore.get(layoutModel.leafOrder);
+    if (!leafOrder || leafOrder.length < 2) return;
+    const curIdx = leafOrder.findIndex((entry) => entry.nodeid === focusedNode.id);
+    if (curIdx === -1) return;
+    const newIdx = (curIdx + offset + leafOrder.length) % leafOrder.length;
+    layoutModel.treeReducer({
+        type: LayoutTreeActionType.Swap,
+        node1Id: focusedNode.id,
+        node2Id: leafOrder[newIdx].nodeid,
+    });
+}
+
 function switchBlockInDirection(direction: NavigateDirection) {
     const layoutModel = getLayoutModelForStaticTab();
     const focusType = FocusManager.getInstance().getFocusType();
@@ -325,6 +332,24 @@ function switchTabAbs(index: number) {
     }
     const newActiveTabId = tabids[newTabIdx];
     getApi().setActiveTab(newActiveTabId);
+}
+
+async function switchWorkspaceAbs(index: number) {
+    const workspaceList = await WorkspaceService.ListWorkspaces();
+    if (!workspaceList || workspaceList.length === 0) return;
+    const newIdx = index - 1;
+    if (newIdx < 0 || newIdx >= workspaceList.length) return;
+    getApi().switchWorkspace(workspaceList[newIdx].workspaceid);
+}
+
+async function switchWorkspaceByOffset(offset: number) {
+    const workspaceList = await WorkspaceService.ListWorkspaces();
+    if (!workspaceList || workspaceList.length === 0) return;
+    const curWorkspaceId = globalStore.get(atoms.workspaceId);
+    const curIdx = workspaceList.findIndex((ws) => ws.workspaceid === curWorkspaceId);
+    if (curIdx === -1) return;
+    const newIdx = (curIdx + offset + workspaceList.length) % workspaceList.length;
+    getApi().switchWorkspace(workspaceList[newIdx].workspaceid);
 }
 
 function switchTab(offset: number) {
@@ -422,7 +447,8 @@ async function handleSplitHorizontal(position: "before" | "after") {
         return;
     }
     const blockDef = getDefaultNewBlockDef();
-    await createBlockSplitHorizontally(blockDef, focusedNode.data.blockId, position);
+    const newBlockId = await createBlockSplitHorizontally(blockDef, focusedNode.data.blockId, position);
+    setTimeout(() => refocusNode(newBlockId), 0);
 }
 
 async function handleSplitVertical(position: "before" | "after") {
@@ -432,11 +458,96 @@ async function handleSplitVertical(position: "before" | "after") {
         return;
     }
     const blockDef = getDefaultNewBlockDef();
-    await createBlockSplitVertically(blockDef, focusedNode.data.blockId, position);
+    const newBlockId = await createBlockSplitVertically(blockDef, focusedNode.data.blockId, position);
+    setTimeout(() => refocusNode(newBlockId), 0);
+}
+
+function getWebBlockDef(): BlockDef {
+    return {
+        meta: {
+            view: "web",
+        },
+    };
+}
+
+function getFileBlockDef(): BlockDef {
+    const layoutModel = getLayoutModelForStaticTab();
+    const focusedNode = globalStore.get(layoutModel.focusedNode);
+    const blockId = focusedNode?.data?.blockId;
+    const meta: Record<string, unknown> = { view: "preview" };
+    if (blockId != null) {
+        const blockAtom = WOS.getWaveObjectAtom<Block>(WOS.makeORef("block", blockId));
+        const blockData = globalStore.get(blockAtom);
+        if (blockData?.meta?.["cmd:cwd"] != null) {
+            meta.file = blockData.meta["cmd:cwd"];
+        }
+        if (blockData?.meta?.connection != null) {
+            meta.connection = blockData.meta.connection;
+        }
+    }
+    return { meta };
+}
+
+async function handleSplitFiles(position: "before" | "after", direction: "horizontal" | "vertical") {
+    const layoutModel = getLayoutModelForStaticTab();
+    const focusedNode = globalStore.get(layoutModel.focusedNode);
+    if (focusedNode == null) {
+        return;
+    }
+    const blockDef = getFileBlockDef();
+    let newBlockId: string;
+    if (direction === "horizontal") {
+        newBlockId = await createBlockSplitHorizontally(blockDef, focusedNode.data.blockId, position);
+    } else {
+        newBlockId = await createBlockSplitVertically(blockDef, focusedNode.data.blockId, position);
+    }
+    setTimeout(() => refocusNode(newBlockId), 0);
+}
+
+async function handleSplitHorizontalWeb(position: "before" | "after") {
+    const layoutModel = getLayoutModelForStaticTab();
+    const focusedNode = globalStore.get(layoutModel.focusedNode);
+    if (focusedNode == null) {
+        return;
+    }
+    const newBlockId = await createBlockSplitHorizontally(getWebBlockDef(), focusedNode.data.blockId, position);
+    setTimeout(() => refocusNode(newBlockId), 0);
+}
+
+async function handleSplitVerticalWeb(position: "before" | "after") {
+    const layoutModel = getLayoutModelForStaticTab();
+    const focusedNode = globalStore.get(layoutModel.focusedNode);
+    if (focusedNode == null) {
+        return;
+    }
+    const newBlockId = await createBlockSplitVertically(getWebBlockDef(), focusedNode.data.blockId, position);
+    setTimeout(() => refocusNode(newBlockId), 0);
+}
+
+function sendWshCommand(command: string) {
+    let termBlockId: string | null = null;
+    const focusedId = getFocusedBlockId();
+    if (focusedId != null) {
+        const bcm = getBlockComponentModel(focusedId);
+        if (bcm?.viewModel?.viewType === "term") {
+            termBlockId = focusedId;
+        }
+    }
+    if (termBlockId == null) {
+        for (const [blockId, bcm] of getAllBlockComponentModels()) {
+            if (bcm?.viewModel?.viewType === "term") {
+                termBlockId = blockId;
+                break;
+            }
+        }
+    }
+    if (termBlockId == null) return;
+    const b64data = stringToBase64("wsh " + command + "\n");
+    fireAndForget(() => RpcApi.ControllerInputCommand(TabRpcClient, { blockid: termBlockId, inputdata64: b64data }));
 }
 
 let lastHandledEvent: KeyboardEvent | null = null;
-
+let pendingAutoReadTimer: ReturnType<typeof setTimeout> | null = null;
 // returns [keymatch, T]
 function checkKeyMap<T>(waveEvent: WaveKeyboardEvent, keyMap: Map<string, T>): [string, T] {
     for (const key of keyMap.keys()) {
@@ -457,29 +568,6 @@ function appHandleKeyDown(waveEvent: WaveKeyboardEvent): boolean {
         return false;
     }
     lastHandledEvent = nativeEvent;
-    if (shouldSendAltShortcutToTerminal(waveEvent)) {
-        return false;
-    }
-    if (activeChord) {
-        console.log("handle activeChord", activeChord);
-        // If we're in chord mode, look for the second key.
-        const chordBindings = globalChordMap.get(activeChord);
-        const [, handler] = checkKeyMap(waveEvent, chordBindings);
-        if (handler) {
-            resetChord();
-            return handler(waveEvent);
-        } else {
-            // invalid chord; reset state and consume key
-            resetChord();
-            return true;
-        }
-    }
-    const [chordKeyMatch] = checkKeyMap(waveEvent, globalChordMap);
-    if (chordKeyMatch) {
-        setActiveChord(chordKeyMatch);
-        return true;
-    }
-
     const [, globalHandler] = checkKeyMap(waveEvent, globalKeyMap);
     if (globalHandler) {
         const handled = globalHandler(waveEvent);
@@ -808,30 +896,235 @@ function registerGlobalKeys() {
         WorkspaceLayoutModel.getInstance().setAIPanelVisible(!currentVisible);
         return true;
     });
+    // Alt (Option) shortcuts — direct alternatives to chord prefix shortcuts.
+    // c{} code notation is required because macOS Option changes the produced character
+    // (e.g. Option+z → Ω), so matching on event.key would never fire.
+    globalKeyMap.set("Alt:Shift:c{Digit5}", () => {
+        // % — split pane right
+        handleSplitHorizontal("after");
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{Quote}", () => {
+        // " — split pane below
+        handleSplitVertical("after");
+        return true;
+    });
+    globalKeyMap.set("Alt:c{Quote}", () => {
+        // ' — alias for " split pane below
+        handleSplitVertical("after");
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{KeyN}", () => {
+        // N — new workspace
+        fireAndForget(async () => {
+            const now = new Date();
+            const pad = (n: number) => String(n).padStart(2, "0");
+            const name = `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+            const newWsId = await WorkspaceService.CreateWorkspace(name, "", "", true);
+            if (newWsId) getApi().switchWorkspace(newWsId);
+        });
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{KeyX}", () => {
+        // X — delete workspace
+        const workspaceId = globalStore.get(atoms.workspaceId);
+        if (workspaceId) getApi().deleteWorkspace(workspaceId);
+        return true;
+    });
+    globalKeyMap.set("Alt:c{KeyS}", () => {
+        // s — workspace picker
+        modalsModel.pushModal("WorkspacePickerModal");
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{Digit4}", () => {
+        // $ — rename workspace
+        globalStore.set(openWorkspaceEditorForCurrentAtom, true);
+        return true;
+    });
+    for (let idx = 1; idx <= 9; idx++) {
+        const wsIdx = idx;
+        globalKeyMap.set(`Alt:c{Digit${wsIdx}}`, () => {
+            switchWorkspaceAbs(wsIdx);
+            return true;
+        });
+    }
+    globalKeyMap.set("Alt:c{Digit5}", () => {
+        // 5 — alias for % split pane right (overrides workspace-5 switch)
+        handleSplitHorizontal("after");
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{Digit9}", () => {
+        // ( — previous workspace
+        switchWorkspaceByOffset(-1);
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{Digit0}", () => {
+        // ) — next workspace
+        switchWorkspaceByOffset(1);
+        return true;
+    });
+    globalKeyMap.set("Alt:ArrowUp", () => {
+        switchBlockInDirection(NavigateDirection.Up);
+        return true;
+    });
+    globalKeyMap.set("Alt:ArrowDown", () => {
+        switchBlockInDirection(NavigateDirection.Down);
+        return true;
+    });
+    globalKeyMap.set("Alt:ArrowLeft", () => {
+        switchBlockInDirection(NavigateDirection.Left);
+        return true;
+    });
+    globalKeyMap.set("Alt:ArrowRight", () => {
+        switchBlockInDirection(NavigateDirection.Right);
+        return true;
+    });
+    globalKeyMap.set("Alt:c{KeyZ}", () => {
+        // z — zoom/magnify pane
+        const layoutModel = getLayoutModelForStaticTab();
+        const focusedNode = globalStore.get(layoutModel.focusedNode);
+        if (focusedNode != null) {
+            layoutModel.magnifyNodeToggle(focusedNode.id);
+        }
+        return true;
+    });
+    globalKeyMap.set("Alt:c{KeyX}", () => {
+        // x — close pane
+        genericClose();
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{BracketLeft}", () => {
+        // { — swap pane with previous
+        swapPaneByOffset(-1);
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{BracketRight}", () => {
+        // } — swap pane with next
+        swapPaneByOffset(1);
+        return true;
+    });
+    globalKeyMap.set("Alt:c{KeyF}", () => {
+        // f — file browser pane right
+        handleSplitFiles("after", "horizontal");
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{KeyF}", () => {
+        // F — file browser pane below
+        handleSplitFiles("after", "vertical");
+        return true;
+    });
+    globalKeyMap.set("Alt:c{KeyW}", () => {
+        // w — toggle widget panel
+        const current = globalStore.get(getSettingsKeyAtom("app:hidewidgetpanel"));
+        fireAndForget(() => RpcApi.SetConfigCommand(TabRpcClient, { "app:hidewidgetpanel": !current }));
+        return true;
+    });
+    globalKeyMap.set("Alt:c{KeyB}", () => {
+        // b — browser pane right
+        handleSplitHorizontalWeb("after");
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{KeyB}", () => {
+        // B — browser pane below
+        handleSplitVerticalWeb("after");
+        return true;
+    });
+    globalKeyMap.set("Alt:c{KeyI}", () => {
+        // i — sysinfo (CPU + Mem) pane right
+        fireAndForget(async () => {
+            const layoutModel = getLayoutModelForStaticTab();
+            const focusedNode = globalStore.get(layoutModel.focusedNode);
+            if (focusedNode == null) return;
+            const newBlockId = await createBlockSplitHorizontally(
+                { meta: { view: "sysinfo", "sysinfo:type": "CPU + Mem" } },
+                focusedNode.data.blockId,
+                "after"
+            );
+            setTimeout(() => refocusNode(newBlockId), 0);
+        });
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{Slash}", () => {
+        // ? — prompt for URL and open in browser pane
+        const layoutModel = getLayoutModelForStaticTab();
+        const focusedNode = globalStore.get(layoutModel.focusedNode);
+        if (focusedNode == null) return true;
+        const anchorBlockId = focusedNode.data.blockId;
+        globalStore.set(bottomBarRequestAtom, {
+            prompt: "open url:",
+            onSubmit: (url: string) => {
+                fireAndForget(() =>
+                    createBlockSplitHorizontally({ meta: { view: "web", url } }, anchorBlockId, "after")
+                );
+            },
+        });
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{Semicolon}", () => {
+        // : — open bottom bar for wsh command entry
+        globalStore.set(bottomBarRequestAtom, {
+            prompt: "wsh:",
+            onSubmit: (command: string) => sendWshCommand(command),
+        });
+        return true;
+    });
+    globalKeyMap.set("Alt:c{Semicolon}", () => {
+        // ; — return to previously focused pane
+        fireAndForget(() => navigateToPreviousFocus());
+        return true;
+    });
+    globalKeyMap.set("Alt:c{KeyA}", () => {
+        // a — toggle Wave AI panel
+        const currentVisible = WorkspaceLayoutModel.getInstance().getAIPanelVisible();
+        WorkspaceLayoutModel.getInstance().setAIPanelVisible(!currentVisible);
+        return true;
+    });
+    globalKeyMap.set("Alt:Shift:c{KeyI}", () => {
+        // I — toggle Agent Notify panel
+        const model = WorkspaceLayoutModel.getInstance();
+        model.setAgentNotifyPanelVisible(!model.getAgentNotifyPanelVisible());
+        return true;
+    });
+    globalKeyMap.set("Alt:c{KeyU}", () => {
+        // u — jump to oldest unread agent notification
+        const notifications = globalStore.get(agentNotificationsAtom);
+        const readIds = globalStore.get(agentReadIdsAtom);
+        const unreadNotifications = notifications.filter((n) => !readIds.has(n.notifyid));
+        if (unreadNotifications.length === 0) {
+            lastUnreadNotificationJumpId = null;
+            return true;
+        }
+        const lastUnreadIdx = unreadNotifications.findIndex((n) => n.notifyid === lastUnreadNotificationJumpId);
+        const nextUnreadIdx = lastUnreadIdx >= 0 ? (lastUnreadIdx + 1) % unreadNotifications.length : 0;
+        const unread = unreadNotifications[nextUnreadIdx];
+        if (!unread) return true;
+        lastUnreadNotificationJumpId = unread.notifyid;
+        const model = WorkspaceLayoutModel.getInstance();
+        if (!model.getAgentNotifyPanelVisible()) {
+            model.setAgentNotifyPanelVisible(true);
+        }
+        fireAndForget(() => navigateToNotification(unread, { markRead: false }));
+        if (pendingAutoReadTimer !== null) {
+            clearTimeout(pendingAutoReadTimer);
+            pendingAutoReadTimer = null;
+        }
+        if (unread.status === "completion" || unread.status === "error") {
+            const notifyId = unread.notifyid;
+            pendingAutoReadTimer = setTimeout(() => {
+                pendingAutoReadTimer = null;
+                const m = WorkspaceLayoutModel.getInstance();
+                if (!m.getAgentNotifyPanelVisible()) return;
+                markAgentNotificationRead(notifyId);
+            }, 5000);
+        }
+        return true;
+    });
     const allKeys = Array.from(globalKeyMap.keys());
     // special case keys, handled by web view
     allKeys.push("Cmd:l", "Cmd:r", "Cmd:ArrowRight", "Cmd:ArrowLeft", "Cmd:o");
     getApi().registerGlobalWebviewKeys(allKeys);
-
-    const splitBlockKeys = new Map<string, KeyHandler>();
-    splitBlockKeys.set("ArrowUp", () => {
-        handleSplitVertical("before");
-        return true;
-    });
-    splitBlockKeys.set("ArrowDown", () => {
-        handleSplitVertical("after");
-        return true;
-    });
-    splitBlockKeys.set("ArrowLeft", () => {
-        handleSplitHorizontal("before");
-        return true;
-    });
-    splitBlockKeys.set("ArrowRight", () => {
-        handleSplitHorizontal("after");
-        return true;
-    });
-    globalChordMap.set("Ctrl:Shift:s", splitBlockKeys);
 }
+
 
 function registerBuilderGlobalKeys() {
     globalKeyMap.set("Cmd:w", () => {

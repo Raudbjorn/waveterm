@@ -80,6 +80,35 @@ declare global {
         conn?: {[key: string]: number};
     };
 
+    // baseds.AgentNotification
+    type AgentNotification = {
+        notifyid: string;
+        oref: string;
+        tabid: string;
+        workspaceid: string;
+        windowid: string;
+        agent?: string;
+        status: string;
+        lifecycle?: string;
+        message: string;
+        topic?: string;
+        workdir?: string;
+        branch?: string;
+        worktree?: string;
+        timestamp: number;
+        workspacename?: string;
+        tabname?: string;
+        connection?: string;
+    };
+
+    // baseds.AgentNotifyEvent
+    type AgentNotifyEvent = {
+        notification?: AgentNotification;
+        clear?: boolean;
+        clearall?: boolean;
+        notifyid?: string;
+    };
+
     // wshrpc.AiMessageData
     type AiMessageData = {
         message?: string;
@@ -1164,6 +1193,8 @@ declare global {
         "bg:activebordercolor"?: string;
         "layout:vtabbarwidth"?: number;
         "layout:widgetsvisible"?: boolean;
+        "layout:agentnotifypanelopen"?: boolean;
+        "layout:agentnotifypanelwidth"?: number;
         "waveai:panelopen"?: boolean;
         "waveai:panelwidth"?: number;
         "waveai:model"?: string;
@@ -1176,6 +1207,7 @@ declare global {
         "term:theme"?: string;
         "term:localshellpath"?: string;
         "term:localshellopts"?: string[];
+        "term:ignoredprocesses"?: string[];
         "term:scrollback"?: number;
         "term:vdomblockid"?: string;
         "term:vdomtoolbarblockid"?: string;
@@ -1195,6 +1227,8 @@ declare global {
         "web:hidenav"?: boolean;
         "web:partition"?: string;
         "web:useragenttype"?: string;
+        "web:darkreader"?: boolean;
+        "web:isolate"?: boolean;
         "markdown:fontsize"?: number;
         "markdown:fixedfontsize"?: number;
         "tsunami:*"?: boolean;
@@ -1384,11 +1418,17 @@ declare global {
         "app:ctrlvpaste"?: boolean;
         "app:confirmquit"?: boolean;
         "app:hideaibutton"?: boolean;
+        "app:hidewidgetpanel"?: boolean;
         "app:disablectrlshiftarrows"?: boolean;
         "app:disablectrlshiftdisplay"?: boolean;
         "app:altnumbertoterminal"?: boolean;
         "app:focusfollowscursor"?: string;
         "app:tabbar"?: string;
+        "agent:clearreadafterms"?: number;
+        "app:blockbordercolor"?: string;
+        "app:dimunfocusedblocks"?: number;
+        "agent:clearreadafterms"?: number;
+        "agent:shellnotificationthresholdms"?: number;
         "feature:waveappbuilder"?: boolean;
         "ai:*"?: boolean;
         "ai:preset"?: string;
@@ -1413,6 +1453,7 @@ declare global {
         "term:disablewebgl"?: boolean;
         "term:localshellpath"?: string;
         "term:localshellopts"?: string[];
+        "term:ignoredprocesses"?: string[];
         "term:gitbashpath"?: string;
         "term:scrollback"?: number;
         "term:copyonselect"?: boolean;

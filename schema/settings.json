@@ -29,6 +29,9 @@
         "app:hideaibutton": {
           "type": "boolean"
         },
+        "app:hidewidgetpanel": {
+          "type": "boolean"
+        },
         "app:disablectrlshiftarrows": {
           "type": "boolean"
         },
@@ -52,6 +55,21 @@
             "top",
             "left"
           ]
+        },
+        "agent:clearreadafterms": {
+          "type": "number"
+        },
+        "app:blockbordercolor": {
+          "type": "string"
+        },
+        "app:dimunfocusedblocks": {
+          "type": "number"
+        },
+        "agent:clearreadafterms": {
+          "type": "number"
+        },
+        "agent:shellnotificationthresholdms": {
+          "type": "number"
         },
         "feature:waveappbuilder": {
           "type": "boolean"
@@ -128,8 +146,13 @@
           },
           "type": "array"
         },
+        "term:ignoredprocesses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "term:gitbashpath": {
-          "type": "string"
         },
         "term:scrollback": {
           "type": "integer"

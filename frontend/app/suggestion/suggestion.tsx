@@ -345,4 +345,4 @@ function SuggestionControlInner({
     );
 }
 
-export { BlockHeaderSuggestionControl, SuggestionControl, SuggestionControlNoData, SuggestionControlNoResults };
+export { BlockHeaderSuggestionControl, SuggestionControl, SuggestionControlNoData, SuggestionControlNoResults, SuggestionContent, SuggestionIcon };
