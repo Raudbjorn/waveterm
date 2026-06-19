@@ -48,10 +48,12 @@ const StalledOverlay = React.memo(
         connName,
         connStatus,
         overlayRefCallback,
+        showTcpTransportBadge,
     }: {
         connName: string;
         connStatus: ConnStatus;
         overlayRefCallback: (el: HTMLDivElement | null) => void;
+        showTcpTransportBadge: boolean;
     }) => {
         const [elapsedTime, setElapsedTime] = React.useState<string>("");
 
@@ -93,6 +95,12 @@ const StalledOverlay = React.memo(
                         Connection to "{connName}" is stalled
                         {elapsedTime && ` (no activity for ${elapsedTime})`}
                     </div>
+                    {showTcpTransportBadge && (
+                        <i
+                            className="fa-solid fa-network-wired text-warning text-sm shrink-0"
+                            title="Router transport: TCP fallback (less secure, fallback for broken sshd Unix-socket forwards)"
+                        ></i>
+                    )}
                     <div className="flex-1 hidden @max-xxs:block"></div>
                     <Button
                         className="outlined grey text-[11px] py-[3px] px-[7px] @max-w350:text-[12px] @max-w350:py-[5px] @max-w350:px-[6px]"
@@ -129,6 +137,9 @@ export const ConnStatusOverlay = React.memo(
         const [showError, setShowError] = React.useState(false);
         const wshConfigEnabled =
             jotai.useAtomValue(waveEnv.getConnConfigKeyAtom(connName, "conn:wshenabled")) ?? true;
+        const routerTransport =
+            jotai.useAtomValue(waveEnv.getConnConfigKeyAtom(connName, "conn:routertransport")) ?? null;
+        const showTcpTransportBadge = routerTransport === "tcp";
         const [showWshError, setShowWshError] = React.useState(false);
 
         React.useEffect(() => {
@@ -223,7 +234,7 @@ export const ConnStatusOverlay = React.memo(
 
         if (showStalled && !showWshError) {
             return (
-                <StalledOverlay connName={connName} connStatus={connStatus} overlayRefCallback={overlayRefCallback} />
+                <StalledOverlay connName={connName} connStatus={connStatus} overlayRefCallback={overlayRefCallback} showTcpTransportBadge={showTcpTransportBadge} />
             );
         }
 
@@ -251,6 +262,12 @@ export const ConnStatusOverlay = React.memo(
                             )}
                         </div>
                     </div>
+                    {showTcpTransportBadge && (
+                        <i
+                            className="fa-solid fa-network-wired text-warning text-sm self-center"
+                            title="Router transport: TCP fallback (less secure, fallback for broken sshd Unix-socket forwards)"
+                        ></i>
+                    )}
                     {showReconnect ? (
                         <div className="connstatus-actions">
                             <Button className={reconClassName} onClick={handleTryReconnect}>

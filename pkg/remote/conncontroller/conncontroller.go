@@ -140,6 +140,27 @@ var RouterTransport = func() RouterTransportMode {
 	return RouterTransportStdio
 }()
 
+// EffectiveRouterTransport returns the per-connection router transport override
+// for this SSH connection, falling back to the process-global (env-var-driven)
+// RouterTransport when the connection has no explicit override. Returns
+// RouterTransportStdio if neither is set.
+func (conn *SSHConn) EffectiveRouterTransport() RouterTransportMode {
+	cfg, ok := conn.getConnectionConfig()
+	if ok && cfg.ConnRouterTransport != nil {
+		switch strings.ToLower(*cfg.ConnRouterTransport) {
+		case "stdio":
+			log.Printf("INFO: conn:[%s] conn:routertransport override: stdio\n", conn.GetName())
+			return RouterTransportStdio
+		case "tcp":
+			log.Printf("WARNING: conn:[%s] conn:routertransport override: tcp; connserver will use the JWT-authenticated reverse-forwarded loopback port instead of the SSH-channel-bound stdio transport\n", conn.GetName())
+			return RouterTransportTCP
+		default:
+			log.Printf("WARNING: conn:[%s] conn:routertransport=%q unrecognized; expected 'stdio' or 'tcp'. Falling back to env-var default.\n", conn.GetName(), *cfg.ConnRouterTransport)
+		}
+	}
+	return RouterTransport
+}
+
 func IsLocalConnName(connName string) bool {
 	return strings.HasPrefix(connName, "local:") || connName == "local" || connName == ""
 }
@@ -504,7 +525,7 @@ func (conn *SSHConn) StartConnServer(ctx context.Context, afterUpdate bool, useR
 	// stdio router mode carries the upstream RPC over the SSH session's
 	// stdin/stdout. The SSH channel is the auth boundary, so connserver does
 	// not ask for (and we do not send) a JWT in this mode.
-	isStdio := useRouterMode && RouterTransport == RouterTransportStdio
+	isStdio := useRouterMode && conn.EffectiveRouterTransport() == RouterTransportStdio
 	client := conn.GetClient()
 	wshPath := conn.getWshPath()
 	sockName := conn.GetDomainSocketName()
@@ -1017,7 +1038,7 @@ func (conn *SSHConn) tryEnableWsh(ctx context.Context, clientDisplayName string)
 	// stdio router mode carries the upstream RPC over the SSH session's
 	// stdin/stdout, so no reverse-forwarded listener is needed. Only the TCP
 	// fallback requires the forwarded loopback port.
-	if RouterTransport == RouterTransportTCP {
+	if conn.EffectiveRouterTransport() == RouterTransportTCP {
 		err := conn.OpenDomainSocketListener(ctx)
 		if err != nil {
 			conn.Infof(ctx, "ERROR opening TCP-upstream listener: %v\n", err)

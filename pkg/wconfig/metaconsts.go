@@ -121,6 +121,7 @@ const (
 	ConfigKey_ConnClear                = "conn:*"
 	ConfigKey_ConnAskBeforeWshInstall  = "conn:askbeforewshinstall"
 	ConfigKey_ConnWshEnabled           = "conn:wshenabled"
+	ConfigKey_ConnRouterTransport      = "conn:routertransport"
 	ConfigKey_ConnLocalHostnameDisplay = "conn:localhostdisplayname"
 
 	ConfigKey_DebugClear               = "debug:*"

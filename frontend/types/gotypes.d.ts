@@ -823,6 +823,7 @@ declare global {
         "conn:askbeforewshinstall"?: boolean;
         "conn:wshpath"?: string;
         "conn:shellpath"?: string;
+        "conn:routertransport"?: string;
         "conn:ignoresshconfig"?: boolean;
         "display:hidden"?: boolean;
         "display:order"?: number;
@@ -1477,6 +1478,7 @@ declare global {
         "conn:*"?: boolean;
         "conn:askbeforewshinstall"?: boolean;
         "conn:wshenabled"?: boolean;
+        "conn:routertransport"?: string;
         "conn:localhostdisplayname"?: string;
         "debug:*"?: boolean;
         "debug:pprofport"?: number;

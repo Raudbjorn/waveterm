@@ -328,6 +328,9 @@
         "conn:wshenabled": {
           "type": "boolean"
         },
+        "conn:routertransport": {
+          "type": "string"
+        },
         "conn:localhostdisplayname": {
           "type": "string"
         },

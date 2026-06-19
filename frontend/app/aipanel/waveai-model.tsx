@@ -15,6 +15,7 @@ import * as WOS from "@/app/store/wos";
 import { RpcApi } from "@/app/store/wshclientapi";
 import { TabRpcClient } from "@/app/store/wshrpcutil";
 import { WorkspaceLayoutModel } from "@/app/workspace/workspace-layout-model";
+import { getLayoutModelForStaticTab } from "@/layout/index";
 import { BuilderFocusManager } from "@/builder/store/builder-focusmanager";
 import { getWebServerEndpoint } from "@/util/endpoints";
 import { base64ToArrayBuffer } from "@/util/util";
@@ -91,6 +92,7 @@ export class WaveAIModel {
     isChatEmptyAtom: jotai.PrimitiveAtom<boolean> = jotai.atom(true);
     isWaveAIFocusedAtom!: jotai.Atom<boolean>;
     panelVisibleAtom!: jotai.Atom<boolean>;
+    termBlockCountAtom!: jotai.Atom<number>;
     restoreBackupModalToolCallId: jotai.PrimitiveAtom<string | null> = jotai.atom(null) as jotai.PrimitiveAtom<
         string | null
     >;
@@ -139,6 +141,28 @@ export class WaveAIModel {
             }
             return get(WorkspaceLayoutModel.getInstance().panelVisibleAtom);
         });
+
+        this.termBlockCountAtom = jotai.atom((get) => {
+            if (this.inBuilder) {
+                return 0;
+            }
+            const layoutModel = getLayoutModelForStaticTab();
+            if (layoutModel == null) return 0;
+            const leafs = get(layoutModel.leafs);
+            if (leafs == null) return 0;
+            let count = 0;
+            for (const leaf of leafs) {
+                const blockId = leaf.data?.blockId;
+                if (blockId == null) continue;
+                const viewAtom = WOS.getWaveObjectAtom<Block>(WOS.makeORef("block", blockId));
+                const blockData = get(viewAtom);
+                if (blockData?.meta?.view === "term") {
+                    count++;
+                }
+            }
+            return count;
+        });
+
 
         this.defaultModeAtom = jotai.atom((get) => {
             const telemetryEnabled = get(getSettingsKeyAtom("telemetry:enabled")) ?? false;

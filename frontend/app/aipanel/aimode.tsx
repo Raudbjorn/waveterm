@@ -145,6 +145,8 @@ export const AIModeDropdown = memo(({ compatibilityMode = false }: AIModeDropdow
     const hasPremium = useAtomValue(model.hasPremiumAtom);
     const showCloudModes = useAtomValue(getSettingsKeyAtom("waveai:showcloudmodes"));
     const telemetryEnabled = useAtomValue(getSettingsKeyAtom("telemetry:enabled")) ?? false;
+    const termBlockCount = useAtomValue(model.termBlockCountAtom);
+    const showCompanionBadge = termBlockCount > 0;
     const [isOpen, setIsOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -222,6 +224,14 @@ export const AIModeDropdown = memo(({ compatibilityMode = false }: AIModeDropdow
             >
                 <i className={cn(makeIconClass(displayIcon, false), "text-[10px]")}></i>
                 <span className={`text-[11px]`}>{displayName}</span>
+                {showCompanionBadge && (
+                    <span
+                        className="text-[10px] uppercase tracking-wide text-accent ml-2"
+                        title="This AI can execute shell commands in open terminal widgets via the term_send_command tool"
+                    >
+                        Companion
+                    </span>
+                )}
                 <i className="fa fa-chevron-down text-[8px]"></i>
             </button>
 
