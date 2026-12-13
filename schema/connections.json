@@ -16,7 +16,11 @@
           "type": "string"
         },
         "conn:routertransport": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "stdio",
+            "tcp"
+          ]
         },
         "conn:ignoresshconfig": {
           "type": "boolean"

@@ -329,7 +329,11 @@
           "type": "boolean"
         },
         "conn:routertransport": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "stdio",
+            "tcp"
+          ]
         },
         "conn:localhostdisplayname": {
           "type": "string"
