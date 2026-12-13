@@ -72,4 +72,4 @@ const BottomBar = () => {
 
 BottomBar.displayName = "BottomBar";
 
-export { BottomBar, bottomBarRequestAtom };
+export { BottomBar, bottomBarRequestAtom, type BottomBarRequest };

@@ -3,6 +3,9 @@
 
 import { WaveAIModel } from "@/app/aipanel/waveai-model";
 import { bottomBarRequestAtom } from "@/app/bottombar/bottombar";
+import type { BottomBarRequest } from "@/app/bottombar/bottombar";
+import { LayoutTreeSwapNodeAction } from "@/layout/lib/types";
+import type { PrimitiveAtom } from "jotai";
 import { FocusManager } from "@/app/store/focusManager";
 import {
     atoms,
@@ -274,11 +277,12 @@ function swapPaneByOffset(offset: number) {
     const curIdx = leafOrder.findIndex((entry) => entry.nodeid === focusedNode.id);
     if (curIdx === -1) return;
     const newIdx = (curIdx + offset + leafOrder.length) % leafOrder.length;
-    layoutModel.treeReducer({
+    const swapAction: LayoutTreeSwapNodeAction = {
         type: LayoutTreeActionType.Swap,
         node1Id: focusedNode.id,
         node2Id: leafOrder[newIdx].nodeid,
-    });
+    };
+    layoutModel.treeReducer(swapAction);
 }
 
 function switchBlockInDirection(direction: NavigateDirection) {
@@ -534,9 +538,9 @@ function sendWshCommand(command: string) {
         }
     }
     if (termBlockId == null) {
-        for (const [blockId, bcm] of getAllBlockComponentModels()) {
+        for (const [bId, bcm] of Object.entries(getAllBlockComponentModels())) {
             if (bcm?.viewModel?.viewType === "term") {
-                termBlockId = blockId;
+                termBlockId = bId;
                 break;
             }
         }
@@ -1050,7 +1054,7 @@ function registerGlobalKeys() {
         const focusedNode = globalStore.get(layoutModel.focusedNode);
         if (focusedNode == null) return true;
         const anchorBlockId = focusedNode.data.blockId;
-        globalStore.set(bottomBarRequestAtom, {
+        globalStore.set(bottomBarRequestAtom as PrimitiveAtom<BottomBarRequest | null>, {
             prompt: "open url:",
             onSubmit: (url: string) => {
                 fireAndForget(() =>
@@ -1061,8 +1065,7 @@ function registerGlobalKeys() {
         return true;
     });
     globalKeyMap.set("Alt:Shift:c{Semicolon}", () => {
-        // : — open bottom bar for wsh command entry
-        globalStore.set(bottomBarRequestAtom, {
+        globalStore.set(bottomBarRequestAtom as PrimitiveAtom<BottomBarRequest | null>, {
             prompt: "wsh:",
             onSubmit: (command: string) => sendWshCommand(command),
         });
