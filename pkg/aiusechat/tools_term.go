@@ -267,9 +267,9 @@ func parseTermCommandOutputInput(input any) (*TermCommandOutputToolInput, error)
 }
 
 type TermSendCommandToolInput struct {
-	WidgetId       string `json:"widget_id"`
-	Command        string `json:"command"`
-	WaitForOutput  bool   `json:"wait_for_output,omitempty"`
+	WidgetId      string `json:"widget_id"`
+	Command       string `json:"command"`
+	WaitForOutput bool   `json:"wait_for_output,omitempty"`
 }
 
 func parseTermSendCommandInput(input any) (*TermSendCommandToolInput, error) {

@@ -506,7 +506,6 @@ func serverRunRouterTCP(jwtToken string) error {
 	}
 	log.Printf("got JWT public key")
 
-
 	// the local unix-socket listener is what we expose on this host (the
 	// connserver host). The symlink in ConnServerInitCommand points at
 	// this path so a future wave process on this host can find the
